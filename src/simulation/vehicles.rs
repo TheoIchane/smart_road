@@ -156,6 +156,12 @@ impl Vehicle {
     fn check_safety_distance_with_factor(&self, vehicles: &Vec<Vehicle>, speed_factor: f32) -> (c_int, c_int, bool) {
         let movement_distance = self.velocity as f32 * speed_factor / 60.0;
 
+        // TURN_RIGHT: toujours vitesse max, aucune règle
+        if matches!(self.direction, Direction::TURN_RIGHT) {
+            let (new_x, new_y) = Self::get_new_position(self, movement_distance);
+            return (new_x, new_y, false);
+        }
+
         // Zone de sécurité minimale pour éviter les collisions physiques
         let safety_margin = SAFETY_DISTANCE * 0.5;
         let safety_pos = Self::get_new_position(self, safety_margin);
@@ -170,6 +176,11 @@ impl Vehicle {
 
         for vehicle in vehicles {
             if vehicle.id == self.id {
+                continue;
+            }
+
+            // Ignorer les TURN_RIGHT (ils ne font pas partie du système)
+            if matches!(vehicle.direction, Direction::TURN_RIGHT) {
                 continue;
             }
 
