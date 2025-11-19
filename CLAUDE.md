@@ -24,20 +24,38 @@ Road intersection simulation with SDL2 graphics. Vehicles spawn from four cardin
 ## Architecture
 
 ### Core Loop
-- [main.rs](src/main.rs) - SDL2 initialization, 60 FPS game loop, event handling
+[main.rs](src/main.rs) - SDL2 initialization, 60 FPS game loop, event handling
 
-### Modules
-- **config** - Grid dimensions (15x15 tiles, 50px each), spawn points, direction vectors, safety distances
-- **render** - `Renderer` struct owns canvas, vehicles HashMap, and car textures. Draws intersection with dotted lane dividers
-- **simulation/vehicles** - `Vehicle` struct with position, velocity, orientation. Handles movement, turning logic at distance thresholds, and rectangle-based collision detection
-- **simulation/lanes** - Lane data structure (currently unused)
-- **input** - Keyboard controls: Arrow keys spawn vehicles from corresponding direction, R spawns random vehicle
+### Key Components
 
-### Vehicle System
-- Vehicles spawn off-screen based on Origin (NORTH/SOUTH/EAST/WEST)
-- Direction (AHEAD/TURN_LEFT/TURN_RIGHT) determines lane and turn behavior
-- Turning occurs at fixed distance thresholds (DISTANCE_LEFT, DISTANCE_RIGHT)
-- Safety distance check prevents collisions using rectangle intersection
+**Renderer** ([render/mod.rs](src/render/mod.rs))
+- Central coordinator owning canvas, vehicles HashMap, car textures, statistics, and IntersectionManager
+- `draw_vehicles()` orchestrates the simulation: calculates speed factors, moves vehicles, tracks close calls
+- Anti-spam check via `is_spawn_free()` prevents overlapping spawns
 
-### Known Issue
-Per recent commit: "vehicles follow their turns but still collisions" - collision detection needs work.
+**IntersectionManager** ([intersection.rs](src/intersection.rs))
+- Trajectory prediction system: `predict_trajectory()` simulates future positions for 10 frames
+- `get_speed_factor()` returns 0.0-1.0 based on predicted collision timing (0-2 frames → stop, 3-5 → 0.3, 6-8 → 0.6)
+- Zone reservation system (6x6 grid) for intersection occupancy tracking
+
+**Vehicle** ([simulation/vehicles.rs](src/simulation/vehicles.rs))
+- State: id, origin, direction, velocity (100-300), vector, orientation, rect, distance_traveled
+- `r#move()` applies speed_factor, checks safety distance, handles turning, returns (exited, close_call)
+- `turn()` triggers at DISTANCE_LEFT (9.5 tiles) or DISTANCE_RIGHT (6.5 tiles) from spawn
+- Collision detection via rectangle intersection with safety margin
+
+**Statistics** ([statistics.rs](src/statistics.rs))
+- Tracks: vehicles_passed, max simultaneous, velocity range, crossing times, close_calls
+- Displayed on program exit
+
+### Control Flow
+1. Input spawns vehicle → `Renderer::insert_vehicle()` with anti-spam check
+2. Each frame: `Renderer::draw_vehicles()` iterates all vehicles
+3. Per vehicle: `IntersectionManager::get_speed_factor()` predicts collisions
+4. Vehicle moves with speed_factor, checks safety distance, handles turning
+5. Exited vehicles update statistics and release zones
+
+### Input
+- Arrow keys spawn vehicles from corresponding origin (e.g., Down → NORTH origin going south)
+- R spawns random vehicle (random origin + direction)
+- ESC/Quit exits and shows statistics

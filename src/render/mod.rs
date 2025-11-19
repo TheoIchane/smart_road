@@ -217,6 +217,30 @@ impl<'a> Renderer<'a> {
         let mut close_calls_count = 0;
         let mut passed_vehicles: Vec<(u32, f32)> = Vec::new();
 
+        // D'abord, collecter les véhicules à engager
+        let to_engage: Vec<(u32, bool, Origin)> = self.vehicles.iter()
+            .filter_map(|(id, vehicle)| {
+                let in_intersection = crate::intersection::IntersectionManager::is_in_intersection(&vehicle.rect);
+                if in_intersection && !vehicle.engaged {
+                    let is_turn_left = matches!(vehicle.direction, Direction::TURN_LEFT);
+                    Some((*id, is_turn_left, vehicle.origin.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        // Puis les engager (dans Vehicle et IntersectionManager)
+        for (id, is_turn_left, origin) in to_engage {
+            if let Some(vehicle) = self.vehicles.get_mut(&id) {
+                vehicle.engaged = true;
+            }
+            self.intersection_manager.set_engaged(id);
+            if is_turn_left {
+                self.intersection_manager.register_turn_left(origin, id);
+            }
+        }
+
         for (id, vehicle) in self.vehicles.iter_mut() {
             // Calculer le facteur de vitesse basé sur les autres véhicules
             let other_vehicles: HashMap<u32, Vehicle> = vehicles_map.iter()

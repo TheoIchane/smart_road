@@ -29,7 +29,7 @@ impl Direction {
 }
 
 #[derive(Debug)]
-#[derive(Clone)]
+#[derive(Clone, Eq, Hash, PartialEq)]
 pub enum Origin {
     SOUTH,
     NORTH,
@@ -67,6 +67,7 @@ pub struct Vehicle {
     pub rect: Rect,
     pub spawn_time: Instant,
     pub distance_traveled: f32,
+    pub engaged: bool,
 }
 
 impl PartialEq for Direction {
@@ -113,6 +114,7 @@ impl Vehicle {
             velocity,
             spawn_time: Instant::now(),
             distance_traveled: 0.0,
+            engaged: false,
         }
     }
 
@@ -149,27 +151,31 @@ impl Vehicle {
         (false, had_close_call)
     }
 
-    /// Vérifie la distance de sécurité avec un facteur de vitesse
+    /// Filet de sécurité: vérifie la distance de sécurité immédiate
+    /// La logique principale de priorité est dans IntersectionManager
     fn check_safety_distance_with_factor(&self, vehicles: &Vec<Vehicle>, speed_factor: f32) -> (c_int, c_int, bool) {
         let movement_distance = self.velocity as f32 * speed_factor / 60.0;
-        let safety_pos = Self::get_new_position(self, SAFETY_DISTANCE * speed_factor.max(0.3));
+
+        // Zone de sécurité minimale pour éviter les collisions physiques
+        let safety_margin = SAFETY_DISTANCE * 0.5;
+        let safety_pos = Self::get_new_position(self, safety_margin);
 
         let dimension: (u32, u32) = match self.orientation {
-            LEFT | RIGHT => ((SAFETY_DISTANCE * speed_factor.max(0.3)) as u32, VEHICLE_WIDTH),
-            _ => (VEHICLE_WIDTH, (SAFETY_DISTANCE * speed_factor.max(0.3)) as u32)
+            LEFT | RIGHT => (safety_margin as u32, VEHICLE_WIDTH),
+            _ => (VEHICLE_WIDTH, safety_margin as u32)
         };
 
         let mut close_call = false;
-        let close_call_distance = SAFETY_DISTANCE * 0.5;
+        let close_call_distance = SAFETY_DISTANCE * 0.3;
 
         for vehicle in vehicles {
             if vehicle.id == self.id {
                 continue;
             }
 
-            // Vérifier collision avec zone de sécurité
+            // Vérifier collision imminente uniquement
             if Self::check_rect_collide(Rect::new(safety_pos.0, safety_pos.1, dimension.0, dimension.1), vehicle.rect) {
-                // Détecter close call (très proche)
+                // Détecter close call
                 let dx = (self.rect.x - vehicle.rect.x).abs() as f32;
                 let dy = (self.rect.y - vehicle.rect.y).abs() as f32;
                 let distance = (dx * dx + dy * dy).sqrt();
@@ -178,6 +184,7 @@ impl Vehicle {
                     close_call = true;
                 }
 
+                // Arrêt d'urgence
                 return (self.rect.x, self.rect.y, close_call);
             }
         }

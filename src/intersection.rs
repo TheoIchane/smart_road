@@ -3,6 +3,15 @@ use crate::config::*;
 use crate::simulation::vehicles::{Direction, Origin, Vehicle};
 use sdl2::rect::Rect;
 
+/// Position relative d'un véhicule par rapport à un autre
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RelativePosition {
+    Right,   // Vient de ma droite
+    Left,    // Vient de ma gauche
+    Front,   // Vient d'en face
+    Same,    // Même origine
+}
+
 /// Zone du carrefour - divisé en grille pour éviter les collisions
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Zone {
@@ -18,7 +27,15 @@ pub struct IntersectionManager {
     waiting_queues: HashMap<(Origin, Direction), VecDeque<u32>>,
     /// Temps d'attente par véhicule
     waiting_times: HashMap<u32, f32>,
+    /// Véhicules engagés dans le carrefour (ne peuvent plus s'arrêter)
+    engaged_vehicles: HashMap<u32, bool>,
+    /// TURN_LEFT actuellement dans le carrefour par origine (1 max par origine)
+    turn_left_in_intersection: HashMap<Origin, u32>,
 }
+
+/// Limites du carrefour 4x4 (zone centrale uniquement)
+const INTERSECTION_START: i32 = (GRID_WIDTH_PIXELS / 2 - 2 * CASE_SIZE) as i32;
+const INTERSECTION_END: i32 = (GRID_WIDTH_PIXELS / 2 + 2 * CASE_SIZE) as i32;
 
 impl IntersectionManager {
     pub fn new() -> Self {
@@ -26,7 +43,42 @@ impl IntersectionManager {
             reserved_zones: HashMap::new(),
             waiting_queues: HashMap::new(),
             waiting_times: HashMap::new(),
+            engaged_vehicles: HashMap::new(),
+            turn_left_in_intersection: HashMap::new(),
         }
+    }
+
+    /// Vérifie si un véhicule est dans la zone du carrefour 4x4
+    pub fn is_in_intersection(rect: &Rect) -> bool {
+        let center_x = rect.x + rect.w / 2;
+        let center_y = rect.y + rect.h / 2;
+        center_x >= INTERSECTION_START && center_x <= INTERSECTION_END &&
+        center_y >= INTERSECTION_START && center_y <= INTERSECTION_END
+    }
+
+    /// Vérifie si un véhicule est engagé (a franchi la ligne d'engagement)
+    pub fn is_engaged(&self, vehicle_id: u32) -> bool {
+        *self.engaged_vehicles.get(&vehicle_id).unwrap_or(&false)
+    }
+
+    /// Marque un véhicule comme engagé
+    pub fn set_engaged(&mut self, vehicle_id: u32) {
+        self.engaged_vehicles.insert(vehicle_id, true);
+    }
+
+    /// Vérifie si une voiture TURN_LEFT peut entrer (1 par origine max)
+    pub fn can_turn_left_enter(&self, origin: &Origin) -> bool {
+        !self.turn_left_in_intersection.contains_key(origin)
+    }
+
+    /// Enregistre une voiture TURN_LEFT dans le carrefour
+    pub fn register_turn_left(&mut self, origin: Origin, vehicle_id: u32) {
+        self.turn_left_in_intersection.insert(origin, vehicle_id);
+    }
+
+    /// Libère la place TURN_LEFT pour une origine
+    pub fn release_turn_left(&mut self, vehicle_id: u32) {
+        self.turn_left_in_intersection.retain(|_, &mut id| id != vehicle_id);
     }
 
     /// Calcule les zones occupées par un rectangle
@@ -125,11 +177,39 @@ impl IntersectionManager {
         trajectory
     }
 
-    /// Calcule le facteur de vitesse (0.0 à 1.0) basé sur la proximité des autres véhicules
+    /// Calcule le facteur de vitesse (0.0 à 1.0) basé sur les collisions prédites
     /// Retourne 1.0 = vitesse normale, 0.0 = arrêt complet
+    ///
+    /// Règles:
+    /// - TURN_RIGHT: toujours 1.0 (hors du carrefour)
+    /// - Engagé: toujours 1.0 (ne s'arrête plus)
+    /// - TURN_LEFT: attend si déjà un TURN_LEFT de même origine dans le carrefour
+    /// - Sinon: vitesse max si aucune collision détectée
     pub fn get_speed_factor(&self, vehicle: &Vehicle, vehicles: &HashMap<u32, Vehicle>) -> f32 {
-        // Prédire seulement 10 frames (environ 0.17 secondes)
-        let prediction_frames = 10;
+        // Fast-path: TURN_RIGHT est hors du système
+        if matches!(vehicle.direction, Direction::TURN_RIGHT) {
+            return 1.0;
+        }
+
+        // Si le véhicule est engagé, il ne s'arrête plus
+        if self.is_engaged(vehicle.id) {
+            return 1.0;
+        }
+
+        // TURN_LEFT: vérifier si la place est disponible
+        if matches!(vehicle.direction, Direction::TURN_LEFT) {
+            // Si déjà un TURN_LEFT de même origine dans le carrefour
+            if !self.can_turn_left_enter(&vehicle.origin) {
+                // Vérifier que ce n'est pas moi qui suis déjà enregistré
+                if let Some(&registered_id) = self.turn_left_in_intersection.get(&vehicle.origin) {
+                    if registered_id != vehicle.id {
+                        return 0.0; // Attendre
+                    }
+                }
+            }
+        }
+
+        let prediction_frames = 15;
         let my_trajectory = self.predict_trajectory(vehicle, prediction_frames);
 
         let mut min_collision_frame = prediction_frames as i32;
@@ -139,32 +219,50 @@ impl IntersectionManager {
                 continue;
             }
 
+            // Ignorer les TURN_RIGHT (hors système)
+            if matches!(other_vehicle.direction, Direction::TURN_RIGHT) {
+                continue;
+            }
+
+            // Ignorer les véhicules de même origine (pas de conflit possible)
+            if vehicle.origin == other_vehicle.origin {
+                continue;
+            }
+
             let other_trajectory = self.predict_trajectory(other_vehicle, prediction_frames);
 
-            // Trouver la première frame de collision potentielle
+            // Chercher une collision potentielle
             for (i, my_rect) in my_trajectory.iter().enumerate() {
                 if i < other_trajectory.len() {
                     if Self::rects_intersect(my_rect, &other_trajectory[i]) {
-                        min_collision_frame = min_collision_frame.min(i as i32);
+                        // Collision détectée! Vérifier qui doit céder
+                        if self.must_yield_to(vehicle, other_vehicle) {
+                            min_collision_frame = min_collision_frame.min(i as i32);
+                        }
                         break;
                     }
                 }
             }
         }
 
+        // Si pas de collision où je dois céder, vitesse max
+        if min_collision_frame == prediction_frames as i32 {
+            return 1.0;
+        }
+
         // Calculer le facteur de vitesse basé sur la distance temporelle jusqu'à la collision
-        if min_collision_frame <= 2 {
-            // Collision imminente (< 3 frames) : arrêt
+        if min_collision_frame <= 3 {
+            // Collision imminente : arrêt
             0.0
-        } else if min_collision_frame <= 5 {
-            // Collision proche (3-5 frames) : ralentir fortement
+        } else if min_collision_frame <= 6 {
+            // Collision proche : ralentir fortement
             0.3
-        } else if min_collision_frame <= 8 {
-            // Collision prochaine (6-8 frames) : ralentir modérément
+        } else if min_collision_frame <= 10 {
+            // Collision prochaine : ralentir modérément
             0.6
         } else {
-            // Pas de collision imminente : vitesse normale
-            1.0
+            // Collision lointaine : légère anticipation
+            0.85
         }
     }
 
@@ -189,6 +287,8 @@ impl IntersectionManager {
     pub fn release_zones(&mut self, vehicle_id: u32) {
         self.reserved_zones.remove(&vehicle_id);
         self.waiting_times.remove(&vehicle_id);
+        self.engaged_vehicles.remove(&vehicle_id);
+        self.release_turn_left(vehicle_id);
     }
 
     /// Met à jour le temps d'attente d'un véhicule
@@ -215,5 +315,127 @@ impl IntersectionManager {
         };
 
         waiting_time + direction_bonus
+    }
+
+    /// Détermine la position relative d'un autre véhicule par rapport à moi
+    /// Basé sur les origins dans un carrefour (sens horaire: NORTH -> EAST -> SOUTH -> WEST)
+    pub fn get_relative_position(my_origin: &Origin, other_origin: &Origin) -> RelativePosition {
+        match (my_origin, other_origin) {
+            // Même origine
+            (Origin::NORTH, Origin::NORTH) |
+            (Origin::SOUTH, Origin::SOUTH) |
+            (Origin::EAST, Origin::EAST) |
+            (Origin::WEST, Origin::WEST) => RelativePosition::Same,
+
+            // En face
+            (Origin::NORTH, Origin::SOUTH) |
+            (Origin::SOUTH, Origin::NORTH) |
+            (Origin::EAST, Origin::WEST) |
+            (Origin::WEST, Origin::EAST) => RelativePosition::Front,
+
+            // À ma droite (sens horaire)
+            (Origin::NORTH, Origin::WEST) |
+            (Origin::WEST, Origin::SOUTH) |
+            (Origin::SOUTH, Origin::EAST) |
+            (Origin::EAST, Origin::NORTH) => RelativePosition::Right,
+
+            // À ma gauche
+            (Origin::NORTH, Origin::EAST) |
+            (Origin::EAST, Origin::SOUTH) |
+            (Origin::SOUTH, Origin::WEST) |
+            (Origin::WEST, Origin::NORTH) => RelativePosition::Left,
+        }
+    }
+
+    /// Vérifie si deux véhicules ont des trajectoires conflictuelles
+    /// Basé sur l'arborescence des conflits établie
+    pub fn has_conflict(my_direction: &Direction, my_origin: &Origin,
+                        other_direction: &Direction, other_origin: &Origin) -> bool {
+        let relative_pos = Self::get_relative_position(my_origin, other_origin);
+
+        // TURN_RIGHT n'a jamais de conflit
+        if matches!(my_direction, Direction::TURN_RIGHT) {
+            return false;
+        }
+
+        // Même origine = pas de conflit (ils sont sur des voies parallèles)
+        if relative_pos == RelativePosition::Same {
+            return false;
+        }
+
+        match my_direction {
+            Direction::TURN_RIGHT => false, // Déjà géré ci-dessus
+
+            Direction::AHEAD => {
+                // 3 conflits possibles
+                match relative_pos {
+                    RelativePosition::Left => {
+                        // Conflit avec AHEAD et TURN_LEFT venant de gauche
+                        matches!(other_direction, Direction::AHEAD | Direction::TURN_LEFT)
+                    },
+                    RelativePosition::Front => {
+                        // Conflit avec TURN_LEFT venant d'en face
+                        matches!(other_direction, Direction::TURN_LEFT)
+                    },
+                    _ => false,
+                }
+            },
+
+            Direction::TURN_LEFT => {
+                // 6 conflits possibles
+                match relative_pos {
+                    RelativePosition::Left => {
+                        // Conflit avec AHEAD et TURN_LEFT venant de gauche
+                        matches!(other_direction, Direction::AHEAD | Direction::TURN_LEFT)
+                    },
+                    RelativePosition::Front => {
+                        // Conflit avec AHEAD et TURN_LEFT venant d'en face
+                        matches!(other_direction, Direction::AHEAD | Direction::TURN_LEFT)
+                    },
+                    RelativePosition::Right => {
+                        // Conflit avec AHEAD et TURN_LEFT venant de droite
+                        matches!(other_direction, Direction::AHEAD | Direction::TURN_LEFT)
+                    },
+                    _ => false,
+                }
+            },
+        }
+    }
+
+    /// Détermine si je dois céder le passage à un autre véhicule
+    /// Règle: priorité à droite + gestion des deadlocks par ancienneté
+    pub fn must_yield_to(&self, me: &Vehicle, other: &Vehicle) -> bool {
+        // Pas de conflit = pas besoin de céder
+        if !Self::has_conflict(&me.direction, &me.origin, &other.direction, &other.origin) {
+            return false;
+        }
+
+        let relative_pos = Self::get_relative_position(&me.origin, &other.origin);
+
+        // Règle de priorité à droite
+        if relative_pos == RelativePosition::Right {
+            // L'autre vient de ma droite = je cède
+            return true;
+        }
+
+        // Cas spécial: face à face avec conflits (ex: les deux tournent à gauche)
+        if relative_pos == RelativePosition::Front {
+            // Départager par ancienneté (le plus vieux passe en premier)
+            if me.spawn_time > other.spawn_time {
+                return true;
+            }
+        }
+
+        // Cas de deadlock potentiel: vérifier l'ancienneté
+        // Si l'autre attend depuis plus longtemps et a une priorité plus haute
+        let my_priority = self.get_priority(me);
+        let other_priority = self.get_priority(other);
+
+        // Si l'autre a une priorité nettement supérieure (attend depuis longtemps)
+        if other_priority > my_priority + 2.0 {
+            return true;
+        }
+
+        false
     }
 }
