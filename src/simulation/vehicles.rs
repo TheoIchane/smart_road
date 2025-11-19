@@ -1,13 +1,11 @@
 use std::cmp::PartialEq;
-use std::collections::{HashMap};
-use std::collections::hash_map::Values;
+use std::collections::HashMap;
 use std::ffi::c_int;
 use std::rc::Rc;
+use std::time::Instant;
 use rand::Rng;
 use sdl2::rect::Rect;
 use sdl2::render::{Texture, WindowCanvas};
-use sdl2::sys::SDL_bool::SDL_TRUE;
-use sdl2::sys::SDL_HasIntersection;
 use crate::config::*;
 use crate::simulation::vehicles::Direction::{AHEAD, TURN_LEFT, TURN_RIGHT};
 use crate::simulation::vehicles::Orientation::{LEFT,RIGHT,UP,DOWN};
@@ -64,9 +62,11 @@ pub struct Vehicle {
     pub direction: Direction,
     pub velocity: u16,
     pub vector: (f32,f32),
-    pub break_factor: i32,
+    pub break_factor: f32,
     pub orientation: Orientation,
-    pub rect: Rect
+    pub rect: Rect,
+    pub spawn_time: Instant,
+    pub distance_traveled: f32,
 }
 
 impl PartialEq for Direction {
@@ -79,7 +79,7 @@ impl PartialEq for Direction {
 impl Vehicle {
     pub fn new(id: u32, direction: Direction, origin: Origin) -> Self {
         let mut rng = rand::rng();
-        let break_factor = rng.random_range(1..10);
+        let break_factor: f32 = rng.random_range(0.5..1.5);
         let vector : (f32,f32);
         let orientation : Orientation;
         match origin {
@@ -102,7 +102,18 @@ impl Vehicle {
         };
         let rect = Self::get_spawn(&origin, &direction, &orientation);
         let velocity : u16 = rng.random_range(1..=3) * 100;
-        Self{id,vector,orientation,direction,origin,break_factor,rect,velocity}
+        Self {
+            id,
+            vector,
+            orientation,
+            direction,
+            origin,
+            break_factor,
+            rect,
+            velocity,
+            spawn_time: Instant::now(),
+            distance_traveled: 0.0,
+        }
     }
 
     pub fn draw(&self, canvas:&mut WindowCanvas, car_textures: &HashMap<Orientation, Rc<Texture>>) -> Result<(),String> {
