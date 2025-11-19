@@ -125,29 +125,52 @@ impl IntersectionManager {
         trajectory
     }
 
-    /// Vérifie si un véhicule peut passer sans collision
-    pub fn can_proceed(&self, vehicle: &Vehicle, vehicles: &HashMap<u32, Vehicle>) -> bool {
-        // Prédire les 30 prochaines frames (0.5 secondes)
-        let my_trajectory = self.predict_trajectory(vehicle, 30);
+    /// Calcule le facteur de vitesse (0.0 à 1.0) basé sur la proximité des autres véhicules
+    /// Retourne 1.0 = vitesse normale, 0.0 = arrêt complet
+    pub fn get_speed_factor(&self, vehicle: &Vehicle, vehicles: &HashMap<u32, Vehicle>) -> f32 {
+        // Prédire seulement 10 frames (environ 0.17 secondes)
+        let prediction_frames = 10;
+        let my_trajectory = self.predict_trajectory(vehicle, prediction_frames);
+
+        let mut min_collision_frame = prediction_frames as i32;
 
         for other_vehicle in vehicles.values() {
             if other_vehicle.id == vehicle.id {
                 continue;
             }
 
-            let other_trajectory = self.predict_trajectory(other_vehicle, 30);
+            let other_trajectory = self.predict_trajectory(other_vehicle, prediction_frames);
 
-            // Vérifier les collisions à chaque étape
+            // Trouver la première frame de collision potentielle
             for (i, my_rect) in my_trajectory.iter().enumerate() {
                 if i < other_trajectory.len() {
                     if Self::rects_intersect(my_rect, &other_trajectory[i]) {
-                        return false;
+                        min_collision_frame = min_collision_frame.min(i as i32);
+                        break;
                     }
                 }
             }
         }
 
-        true
+        // Calculer le facteur de vitesse basé sur la distance temporelle jusqu'à la collision
+        if min_collision_frame <= 2 {
+            // Collision imminente (< 3 frames) : arrêt
+            0.0
+        } else if min_collision_frame <= 5 {
+            // Collision proche (3-5 frames) : ralentir fortement
+            0.3
+        } else if min_collision_frame <= 8 {
+            // Collision prochaine (6-8 frames) : ralentir modérément
+            0.6
+        } else {
+            // Pas de collision imminente : vitesse normale
+            1.0
+        }
+    }
+
+    /// Vérifie si un véhicule peut passer (compatibilité)
+    pub fn can_proceed(&self, vehicle: &Vehicle, vehicles: &HashMap<u32, Vehicle>) -> bool {
+        self.get_speed_factor(vehicle, vehicles) > 0.0
     }
 
     /// Vérifie si deux rectangles se croisent

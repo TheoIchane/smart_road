@@ -218,19 +218,19 @@ impl<'a> Renderer<'a> {
         let mut passed_vehicles: Vec<(u32, f32)> = Vec::new();
 
         for (id, vehicle) in self.vehicles.iter_mut() {
-            // Vérifier si le véhicule peut avancer en sécurité
+            // Calculer le facteur de vitesse basé sur les autres véhicules
             let other_vehicles: HashMap<u32, Vehicle> = vehicles_map.iter()
                 .filter(|(vid, _)| **vid != *id)
                 .map(|(vid, v)| (*vid, v.clone()))
                 .collect();
 
-            let can_proceed = self.intersection_manager.can_proceed(vehicle, &other_vehicles);
+            let speed_factor = self.intersection_manager.get_speed_factor(vehicle, &other_vehicles);
 
             let (exited, had_close_call) = vehicle.r#move(
                 &mut self.canvas,
                 &self.car_textures,
                 &vehicles_snapshot,
-                can_proceed
+                speed_factor
             );
 
             if had_close_call {

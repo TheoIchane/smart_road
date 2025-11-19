@@ -122,17 +122,18 @@ impl Vehicle {
     }
 
     /// Déplace le véhicule et retourne (a_quitté, close_call)
-    pub fn r#move(&mut self, canvas: &mut WindowCanvas, texture: &HashMap<Orientation, Rc<Texture>>, vehicles: &Vec<Vehicle>, can_proceed: bool) -> (bool, bool) {
+    /// speed_factor: 0.0 = arrêt, 1.0 = vitesse normale
+    pub fn r#move(&mut self, canvas: &mut WindowCanvas, texture: &HashMap<Orientation, Rc<Texture>>, vehicles: &Vec<Vehicle>, speed_factor: f32) -> (bool, bool) {
         let mut had_close_call = false;
 
-        if can_proceed {
-            let (new_x, new_y, close_call) = self.check_safety_distance(vehicles);
+        if speed_factor > 0.0 {
+            let (new_x, new_y, close_call) = self.check_safety_distance_with_factor(vehicles, speed_factor);
             self.rect.x = new_x;
             self.rect.y = new_y;
             had_close_call = close_call;
 
             // Mettre à jour la distance parcourue
-            let movement = self.velocity as f32 / 60.0;
+            let movement = self.velocity as f32 * speed_factor / 60.0;
             self.distance_traveled += movement;
         }
         // Sinon le véhicule attend (ne bouge pas)
@@ -146,6 +147,43 @@ impl Vehicle {
         self.turn();
         self.draw(canvas, texture).unwrap();
         (false, had_close_call)
+    }
+
+    /// Vérifie la distance de sécurité avec un facteur de vitesse
+    fn check_safety_distance_with_factor(&self, vehicles: &Vec<Vehicle>, speed_factor: f32) -> (c_int, c_int, bool) {
+        let movement_distance = self.velocity as f32 * speed_factor / 60.0;
+        let safety_pos = Self::get_new_position(self, SAFETY_DISTANCE * speed_factor.max(0.3));
+
+        let dimension: (u32, u32) = match self.orientation {
+            LEFT | RIGHT => ((SAFETY_DISTANCE * speed_factor.max(0.3)) as u32, VEHICLE_WIDTH),
+            _ => (VEHICLE_WIDTH, (SAFETY_DISTANCE * speed_factor.max(0.3)) as u32)
+        };
+
+        let mut close_call = false;
+        let close_call_distance = SAFETY_DISTANCE * 0.5;
+
+        for vehicle in vehicles {
+            if vehicle.id == self.id {
+                continue;
+            }
+
+            // Vérifier collision avec zone de sécurité
+            if Self::check_rect_collide(Rect::new(safety_pos.0, safety_pos.1, dimension.0, dimension.1), vehicle.rect) {
+                // Détecter close call (très proche)
+                let dx = (self.rect.x - vehicle.rect.x).abs() as f32;
+                let dy = (self.rect.y - vehicle.rect.y).abs() as f32;
+                let distance = (dx * dx + dy * dy).sqrt();
+
+                if distance < close_call_distance {
+                    close_call = true;
+                }
+
+                return (self.rect.x, self.rect.y, close_call);
+            }
+        }
+
+        let (new_x, new_y) = Self::get_new_position(self, movement_distance);
+        (new_x, new_y, false)
     }
 
     /// Vérifie la distance de sécurité et retourne (new_x, new_y, close_call)
