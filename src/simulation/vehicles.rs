@@ -121,37 +121,67 @@ impl Vehicle {
         canvas.copy(texture,None,self.rect)
     }
 
-    pub fn r#move(&mut self, canvas: &mut WindowCanvas,texture: &HashMap<Orientation,Rc<Texture>>, vehicles: &Vec<Vehicle>) -> bool {
-        (self.rect.x,self.rect.y) = self.check_safety_distance(vehicles);
-        if self.rect.x < -100 || self.rect.x > (GRID_WIDTH_PIXELS + 100) as i32 || self.rect.y < -100 || self.rect.y > (GRID_HEIGHT_PIXELS + 100) as i32 {
-            return true
-        };
-        self.turn();
-        self.draw(canvas,texture).unwrap();
-        false
+    /// Déplace le véhicule et retourne (a_quitté, close_call)
+    pub fn r#move(&mut self, canvas: &mut WindowCanvas, texture: &HashMap<Orientation, Rc<Texture>>, vehicles: &Vec<Vehicle>, can_proceed: bool) -> (bool, bool) {
+        let mut had_close_call = false;
 
+        if can_proceed {
+            let (new_x, new_y, close_call) = self.check_safety_distance(vehicles);
+            self.rect.x = new_x;
+            self.rect.y = new_y;
+            had_close_call = close_call;
+
+            // Mettre à jour la distance parcourue
+            let movement = self.velocity as f32 / 60.0;
+            self.distance_traveled += movement;
+        }
+        // Sinon le véhicule attend (ne bouge pas)
+
+        // Vérifier si le véhicule a quitté la zone
+        if self.rect.x < -100 || self.rect.x > (GRID_WIDTH_PIXELS + 100) as i32 ||
+           self.rect.y < -100 || self.rect.y > (GRID_HEIGHT_PIXELS + 100) as i32 {
+            return (true, had_close_call);
+        }
+
+        self.turn();
+        self.draw(canvas, texture).unwrap();
+        (false, had_close_call)
     }
 
-    fn check_safety_distance(&self, vehicles: &Vec<Vehicle>) -> (c_int,c_int) {
-        let safety_pos = Self::get_new_position(&self,SAFETY_DISTANCE);
-        let dimension : (u32,u32) = {match self.orientation {
-            LEFT | RIGHT => {
-                (SAFETY_DISTANCE as u32,VEHICLE_WIDTH)
-            }
-            _ => {
-                (VEHICLE_WIDTH,SAFETY_DISTANCE as u32)
-            }
-        }};
+    /// Vérifie la distance de sécurité et retourne (new_x, new_y, close_call)
+    fn check_safety_distance(&self, vehicles: &Vec<Vehicle>) -> (c_int, c_int, bool) {
+        let safety_pos = Self::get_new_position(self, SAFETY_DISTANCE);
+        let dimension: (u32, u32) = match self.orientation {
+            LEFT | RIGHT => (SAFETY_DISTANCE as u32, VEHICLE_WIDTH),
+            _ => (VEHICLE_WIDTH, SAFETY_DISTANCE as u32)
+        };
+
+        let mut close_call = false;
+        let close_call_distance = SAFETY_DISTANCE * 0.5;
+
         for vehicle in vehicles {
             if vehicle.id == self.id {
-                continue
+                continue;
             }
-            if Self::check_rect_collide(Rect::new(safety_pos.0,safety_pos.1,dimension.0,dimension.1),vehicle.rect) {
-                return (self.rect.x,self.rect.y)
+
+            // Vérifier collision avec zone de sécurité
+            if Self::check_rect_collide(Rect::new(safety_pos.0, safety_pos.1, dimension.0, dimension.1), vehicle.rect) {
+                // Détecter close call (très proche)
+                let dx = (self.rect.x - vehicle.rect.x).abs() as f32;
+                let dy = (self.rect.y - vehicle.rect.y).abs() as f32;
+                let distance = (dx * dx + dy * dy).sqrt();
+
+                if distance < close_call_distance {
+                    close_call = true;
+                }
+
+                return (self.rect.x, self.rect.y, close_call);
             }
-        };
-        let movement_distance = self.velocity as f32 * 1.0 / 60.0;
-        Self::get_new_position(&self,movement_distance)
+        }
+
+        let movement_distance = self.velocity as f32 / 60.0;
+        let (new_x, new_y) = Self::get_new_position(self, movement_distance);
+        (new_x, new_y, false)
     }
 
     fn turn(&mut self) {

@@ -1,13 +1,13 @@
 extern crate core;
 
 use std::time::Duration;
-use sdl2::event::Event;
-use sdl2::keyboard::Keycode;
 
 mod config;
 mod render;
 mod simulation;
 mod input;
+mod statistics;
+mod intersection;
 
 use crate::{
     config::{GRID_WIDTH_PIXELS, GRID_HEIGHT_PIXELS},
@@ -20,7 +20,7 @@ pub fn main() {
     let video_subsystem = sdl_context.video().unwrap();
 
     let window = video_subsystem
-        .window("road_intersection", GRID_WIDTH_PIXELS, GRID_HEIGHT_PIXELS)
+        .window("Smart Road Intersection", GRID_WIDTH_PIXELS, GRID_HEIGHT_PIXELS)
         .position_centered()
         .build()
         .unwrap();
@@ -28,7 +28,7 @@ pub fn main() {
     // Creating the new renderer - To print on the screen
     let canvas = window.into_canvas().build().unwrap();
     let texture_creator = canvas.texture_creator();
-    let mut renderer = Renderer::new(canvas,&texture_creator).unwrap();
+    let mut renderer = Renderer::new(canvas, &texture_creator).unwrap();
     let mut event_pump = sdl_context.event_pump().unwrap();
 
     'running: loop {
@@ -37,8 +37,7 @@ pub fn main() {
         for event in event_pump.poll_iter() {
             match input_listener(event, &mut renderer) {
                 Ok(()) => {}
-                Err(msg) => {
-                    println!("{}", msg);
+                Err(_) => {
                     break 'running;
                 }
             }
@@ -50,4 +49,7 @@ pub fn main() {
         renderer.canvas.present();
         std::thread::sleep(Duration::new(0, 1_000_000_000u32 / 60));
     }
+
+    // Afficher les statistiques à la fermeture
+    renderer.show_statistics();
 }

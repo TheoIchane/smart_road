@@ -1,6 +1,4 @@
-use std::collections::{HashMap, HashSet};
-
-pub const GRID_WIDTH : u32 = 15;
+pub const GRID_WIDTH: u32 = 15;
 pub const GRID_HEIGHT : u32 = 15;
 pub const CASE_SIZE : u32 = 50;
 pub const VEHICLE_WIDTH: u32 = 40;
