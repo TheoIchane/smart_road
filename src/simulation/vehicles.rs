@@ -1,0 +1,243 @@
+use std::cmp::PartialEq;
+use std::collections::{HashMap};
+use std::collections::hash_map::Values;
+use std::ffi::c_int;
+use std::rc::Rc;
+use rand::Rng;
+use sdl2::rect::Rect;
+use sdl2::render::{Texture, WindowCanvas};
+use sdl2::sys::SDL_bool::SDL_TRUE;
+use sdl2::sys::SDL_HasIntersection;
+use crate::config::*;
+use crate::simulation::vehicles::Direction::{AHEAD, TURN_LEFT, TURN_RIGHT};
+use crate::simulation::vehicles::Orientation::{LEFT,RIGHT,UP,DOWN};
+
+#[derive(Debug)]
+#[derive(Clone)]
+pub enum Direction {
+    AHEAD,
+    TURN_RIGHT,
+    TURN_LEFT
+}
+
+impl Direction {
+    fn to_string(&self) -> String {
+        match self {
+            TURN_LEFT => String::from("LEFT"),
+            TURN_RIGHT => String::from("RIGHT"),
+            AHEAD => String::from("AHEAD"),
+        }
+    }
+}
+
+#[derive(Debug)]
+#[derive(Clone)]
+pub enum Origin {
+    SOUTH,
+    NORTH,
+    WEST,
+    EAST
+}
+#[derive(Debug)]
+#[derive(Eq, Hash, PartialEq)]
+#[derive(Clone)]
+pub enum Orientation {
+    UP,
+    DOWN,
+    LEFT,
+    RIGHT
+}
+impl Orientation {
+    pub fn to_string(self) -> String {
+        match self {
+            UP => "UP".to_string(),
+            DOWN => "DOWN".to_string(),
+            LEFT => "LEFT".to_string(),
+            RIGHT => "RIGHT".to_string()
+        }
+    }
+}
+#[derive(Debug,Clone)]
+pub struct Vehicle {
+    pub id: u32,
+    pub origin: Origin,
+    pub direction: Direction,
+    pub velocity: u16,
+    pub vector: (f32,f32),
+    pub break_factor: i32,
+    pub orientation: Orientation,
+    pub rect: Rect
+}
+
+impl PartialEq for Direction {
+    fn eq(&self, other: &Self) -> bool {
+        let result = self.to_string() == other.to_string();
+        result
+    }
+}
+
+impl Vehicle {
+    pub fn new(id: u32, direction: Direction, origin: Origin) -> Self {
+        let mut rng = rand::rng();
+        let break_factor = rng.random_range(1..10);
+        let vector : (f32,f32);
+        let orientation : Orientation;
+        match origin {
+            Origin::NORTH => {
+                vector =  DOWN_VECTOR;
+                orientation = DOWN
+            },
+            Origin::SOUTH => {
+                vector =  UP_VECTOR;
+                orientation = UP
+            },
+            Origin::EAST => {
+                vector =  LEFT_VECTOR;
+                orientation = LEFT
+            },
+            Origin::WEST => {
+                vector =  RIGHT_VECTOR;
+                orientation = RIGHT
+            }
+        };
+        let rect = Self::get_spawn(&origin, &direction, &orientation);
+        let velocity : u16 = rng.random_range(1..=3) * 100;
+        Self{id,vector,orientation,direction,origin,break_factor,rect,velocity}
+    }
+
+    pub fn draw(&self, canvas:&mut WindowCanvas, car_textures: &HashMap<Orientation, Rc<Texture>>) -> Result<(),String> {
+        let texture = car_textures.get(&self.orientation).unwrap();
+        canvas.copy(texture,None,self.rect)
+    }
+
+    pub fn r#move(&mut self, canvas: &mut WindowCanvas,texture: &HashMap<Orientation,Rc<Texture>>, vehicles: &Vec<Vehicle>) -> bool {
+        (self.rect.x,self.rect.y) = self.check_safety_distance(vehicles);
+        if self.rect.x < -100 || self.rect.x > (GRID_WIDTH_PIXELS + 100) as i32 || self.rect.y < -100 || self.rect.y > (GRID_HEIGHT_PIXELS + 100) as i32 {
+            return true
+        };
+        self.turn();
+        self.draw(canvas,texture).unwrap();
+        false
+
+    }
+
+    fn check_safety_distance(&self, vehicles: &Vec<Vehicle>) -> (c_int,c_int) {
+        let safety_pos = Self::get_new_position(&self,SAFETY_DISTANCE);
+        let dimension : (u32,u32) = {match self.orientation {
+            LEFT | RIGHT => {
+                (SAFETY_DISTANCE as u32,VEHICLE_WIDTH)
+            }
+            _ => {
+                (VEHICLE_WIDTH,SAFETY_DISTANCE as u32)
+            }
+        }};
+        for vehicle in vehicles {
+            if vehicle.id == self.id {
+                continue
+            }
+            if Self::check_rect_collide(Rect::new(safety_pos.0,safety_pos.1,dimension.0,dimension.1),vehicle.rect) {
+                return (self.rect.x,self.rect.y)
+            }
+        };
+        let movement_distance = self.velocity as f32 * 1.0 / 60.0;
+        Self::get_new_position(&self,movement_distance)
+    }
+
+    fn turn(&mut self) {
+        let distance_from_start : f32 = {
+            match self.orientation {
+                RIGHT => {
+                    (self.rect.x as f32 - WEST_SPAWN.0).abs()
+                },
+                LEFT => {
+                    (self.rect.x as f32 - EAST_SPAWN.0).abs()
+                },
+                UP => {
+                    (self.rect.y as f32 - SOUTH_SPAWN.1).abs()
+                },
+                DOWN => {
+                    (self.rect.y as f32 - NORTH_SPAWN.1).abs()
+                }
+            }
+        };
+
+        match self.direction {
+            TURN_LEFT => {
+                if distance_from_start >= DISTANCE_LEFT {
+                    self.orientation = { match self.orientation {
+                        RIGHT => UP,
+                        LEFT => DOWN,
+                        UP => LEFT,
+                        _ => RIGHT
+                    } };
+                    self.direction = AHEAD;
+                    self.vector = (self.vector.1,-self.vector.0);
+                    (self.rect.w,self.rect.h) = (self.rect.h,self.rect.w)
+                }
+            },
+            TURN_RIGHT => {
+                if distance_from_start >= DISTANCE_RIGHT {
+                    self.orientation = { match self.orientation {
+                        RIGHT => DOWN,
+                        LEFT => UP,
+                        UP => RIGHT,
+                        _ => LEFT
+                    } };
+                    self.direction = AHEAD;
+                    self.vector = (-self.vector.1,self.vector.0);
+                    (self.rect.w,self.rect.h) = (self.rect.h,self.rect.w)
+                }
+            },
+            _ => return
+        }
+    }
+
+    fn get_spawn(origin: &Origin,direction:&Direction, sens: &Orientation) -> Rect {
+        let dir : [Direction; 3] = [TURN_LEFT,AHEAD,TURN_RIGHT];
+        let mut p : (f32,f32);
+        match origin {
+            Origin::NORTH => {
+                p = NORTH_SPAWN;
+                p.0 = p.0 - (dir.iter().position(|x| *x == *direction).unwrap() as f32 +1.0) * CASE_SIZE as f32 + VEHICLE_OFFSET;
+            },
+            Origin::EAST => {
+                p = EAST_SPAWN;
+                p.1 = p.1 - (dir.iter().position(|x| *x == *direction).unwrap() as f32 + 1.0) * CASE_SIZE as f32 + VEHICLE_OFFSET;
+
+            },
+            Origin::SOUTH => {
+                p = SOUTH_SPAWN;
+                p.0 = p.0 + (dir.iter().position(|x| *x == *direction).unwrap() as f32) * CASE_SIZE as f32 + VEHICLE_OFFSET;
+
+            },
+            Origin::WEST => {
+                p = WEST_SPAWN;
+                p.1 = p.1 + (dir.iter().position(|x| *x == *direction).unwrap() as f32) * CASE_SIZE as f32 + VEHICLE_OFFSET;
+
+            },
+        };
+        match sens {
+            LEFT | RIGHT => Rect::new(p.0 as i32,p.1 as i32,VEHICLE_HEIGHT,VEHICLE_WIDTH),
+            _ => Rect::new(p.0 as i32,p.1 as i32,VEHICLE_WIDTH,VEHICLE_HEIGHT)
+        }
+
+
+    }
+
+    fn check_rect_collide(rect1 : Rect, rect2: Rect) -> bool {
+        let (rect1_l, rect1_r, rect1_t, rect1_b) = (rect1.x, rect1.x+rect1.w, rect1.y, rect1.y+rect1.h);
+        let (rect2_l, rect2_r, rect2_t, rect2_b) = (rect2.x, rect2.x+rect2.w, rect2.y, rect2.y+rect2.h);
+        if rect1_l > rect2_r || rect1_r < rect2_l || rect1_t > rect2_b || rect1_b < rect2_t {
+            return false
+        }
+        true
+    }
+
+    fn get_new_position(vehicle: &Vehicle,distance: f32) -> (c_int,c_int) {
+        let new_x = vehicle.rect.x + (vehicle.vector.0 * distance) as c_int;
+        let new_y = vehicle.rect.y + (vehicle.vector.1 * distance) as c_int;
+        (new_x,new_y)
+    }
+
+
+}
