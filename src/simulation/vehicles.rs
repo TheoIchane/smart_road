@@ -122,21 +122,15 @@ impl Vehicle {
     }
 
     /// Déplace le véhicule et retourne (a_quitté, close_call)
-    /// speed_factor: 0.0 = arrêt, 1.0 = vitesse normale
+    /// speed_factor: 0.33-1.0 (les véhicules ne s'arrêtent jamais complètement)
     pub fn r#move(&mut self, canvas: &mut WindowCanvas, texture: &HashMap<Orientation, Rc<Texture>>, vehicles: &Vec<Vehicle>, speed_factor: f32) -> (bool, bool) {
-        let mut had_close_call = false;
+        let (new_x, new_y, had_close_call) = self.check_safety_distance_with_factor(vehicles, speed_factor);
+        self.rect.x = new_x;
+        self.rect.y = new_y;
 
-        if speed_factor > 0.0 {
-            let (new_x, new_y, close_call) = self.check_safety_distance_with_factor(vehicles, speed_factor);
-            self.rect.x = new_x;
-            self.rect.y = new_y;
-            had_close_call = close_call;
-
-            // Mettre à jour la distance parcourue
-            let movement = self.velocity as f32 * speed_factor / 60.0;
-            self.distance_traveled += movement;
-        }
-        // Sinon le véhicule attend (ne bouge pas)
+        // Mettre à jour la distance parcourue
+        let movement = self.velocity as f32 * speed_factor / 60.0;
+        self.distance_traveled += movement;
 
         // Vérifier si le véhicule a quitté la zone
         if self.rect.x < -100 || self.rect.x > (GRID_WIDTH_PIXELS + 100) as i32 ||

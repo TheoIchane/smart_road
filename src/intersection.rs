@@ -153,15 +153,16 @@ impl IntersectionManager {
         }
 
         // Calculer le facteur de vitesse basé sur la distance temporelle jusqu'à la collision
+        // Note: Les véhicules ne s'arrêtent JAMAIS complètement, ils ralentissent seulement
         if min_collision_frame <= 2 {
-            // Collision imminente (< 3 frames) : arrêt
-            0.0
+            // Collision imminente (< 3 frames) : vitesse minimale (33%)
+            0.33
         } else if min_collision_frame <= 5 {
-            // Collision proche (3-5 frames) : ralentir fortement
-            0.3
+            // Collision proche (3-5 frames) : ralentir fortement (50%)
+            0.5
         } else if min_collision_frame <= 8 {
-            // Collision prochaine (6-8 frames) : ralentir modérément
-            0.6
+            // Collision prochaine (6-8 frames) : ralentir modérément (75%)
+            0.75
         } else {
             // Pas de collision imminente : vitesse normale
             1.0
