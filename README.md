@@ -1,4 +1,0 @@
-# SMART ROAD
-
----
-### Description
