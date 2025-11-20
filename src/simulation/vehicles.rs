@@ -9,6 +9,7 @@ use sdl2::render::{Texture, WindowCanvas};
 use crate::config::*;
 use crate::simulation::vehicles::Direction::{AHEAD, TURN_LEFT, TURN_RIGHT};
 use crate::simulation::vehicles::Orientation::{LEFT,RIGHT,UP,DOWN};
+use crate::intersection::IntersectionManager;
 
 #[derive(Debug)]
 #[derive(Clone)]
@@ -156,12 +157,6 @@ impl Vehicle {
     fn check_safety_distance_with_factor(&self, vehicles: &Vec<Vehicle>, speed_factor: f32) -> (c_int, c_int, bool) {
         let movement_distance = self.velocity as f32 * speed_factor / 60.0;
 
-        // TURN_RIGHT: toujours vitesse max, aucune règle
-        if matches!(self.direction, Direction::TURN_RIGHT) {
-            let (new_x, new_y) = Self::get_new_position(self, movement_distance);
-            return (new_x, new_y, false);
-        }
-
         // Zone de sécurité minimale pour éviter les collisions physiques
         let safety_margin = SAFETY_DISTANCE * 0.5;
         let safety_pos = Self::get_new_position(self, safety_margin);
@@ -179,11 +174,6 @@ impl Vehicle {
                 continue;
             }
 
-            // Ignorer les TURN_RIGHT (ils ne font pas partie du système)
-            if matches!(vehicle.direction, Direction::TURN_RIGHT) {
-                continue;
-            }
-
             // Vérifier collision imminente uniquement
             if Self::check_rect_collide(Rect::new(safety_pos.0, safety_pos.1, dimension.0, dimension.1), vehicle.rect) {
                 // Détecter close call
@@ -195,7 +185,7 @@ impl Vehicle {
                     close_call = true;
                 }
 
-                // Arrêt d'urgence
+                // Arrêt d'urgence pour tout le monde
                 return (self.rect.x, self.rect.y, close_call);
             }
         }
@@ -336,5 +326,44 @@ impl Vehicle {
         (new_x,new_y)
     }
 
+    /// Vérifie si ce véhicule a priorité sur un autre
+    /// Utilisé par le filet de sécurité pour ne pas bloquer les véhicules prioritaires
+    pub fn has_priority_over(&self, other: &Vehicle) -> bool {
+        // TURN_RIGHT a toujours la priorité (hors système)
+        if matches!(self.direction, TURN_RIGHT) {
+            return true;
+        }
+
+        // Si l'autre est TURN_RIGHT, il a priorité sur moi
+        if matches!(other.direction, TURN_RIGHT) {
+            return false;
+        }
+
+        // Même origine = pas de conflit, priorité par ancienneté
+        if self.origin == other.origin {
+            return self.spawn_time <= other.spawn_time;
+        }
+
+        // Vérifier s'il y a conflit
+        if !IntersectionManager::has_conflict(&self.direction, &self.origin, &other.direction, &other.origin) {
+            // Pas de conflit = pas de relation de priorité
+            return true;
+        }
+
+        let relative_pos = IntersectionManager::get_relative_position(&self.origin, &other.origin);
+
+        // Priorité à droite: si l'autre vient de ma droite, il a priorité
+        if relative_pos == crate::intersection::RelativePosition::Right {
+            return false;
+        }
+
+        // Face à face: priorité à l'ancienneté
+        if relative_pos == crate::intersection::RelativePosition::Front {
+            return self.spawn_time <= other.spawn_time;
+        }
+
+        // Sinon, j'ai la priorité (l'autre vient de ma gauche)
+        true
+    }
 
 }

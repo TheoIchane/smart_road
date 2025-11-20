@@ -33,9 +33,13 @@ pub struct IntersectionManager {
     turn_left_in_intersection: HashMap<Origin, u32>,
 }
 
-/// Limites du carrefour 4x4 (zone centrale uniquement)
-const INTERSECTION_START: i32 = (GRID_WIDTH_PIXELS / 2 - 2 * CASE_SIZE) as i32;
-const INTERSECTION_END: i32 = (GRID_WIDTH_PIXELS / 2 + 2 * CASE_SIZE) as i32;
+/// Limites du carrefour 4x4 (zone engagée)
+const ZONE_4X4_START: i32 = (GRID_WIDTH_PIXELS / 2 - 2 * CASE_SIZE) as i32;
+const ZONE_4X4_END: i32 = (GRID_WIDTH_PIXELS / 2 + 2 * CASE_SIZE) as i32;
+
+/// Limites du carrefour 6x6 (zone de décision)
+const ZONE_6X6_START: i32 = (GRID_WIDTH_PIXELS / 2 - 3 * CASE_SIZE) as i32;
+const ZONE_6X6_END: i32 = (GRID_WIDTH_PIXELS / 2 + 3 * CASE_SIZE) as i32;
 
 impl IntersectionManager {
     pub fn new() -> Self {
@@ -48,12 +52,25 @@ impl IntersectionManager {
         }
     }
 
-    /// Vérifie si un véhicule est dans la zone du carrefour 4x4
-    pub fn is_in_intersection(rect: &Rect) -> bool {
+    /// Vérifie si un véhicule est dans la zone 4x4 (engagé)
+    pub fn is_in_4x4(rect: &Rect) -> bool {
         let center_x = rect.x + rect.w / 2;
         let center_y = rect.y + rect.h / 2;
-        center_x >= INTERSECTION_START && center_x <= INTERSECTION_END &&
-        center_y >= INTERSECTION_START && center_y <= INTERSECTION_END
+        center_x >= ZONE_4X4_START && center_x <= ZONE_4X4_END &&
+        center_y >= ZONE_4X4_START && center_y <= ZONE_4X4_END
+    }
+
+    /// Vérifie si un véhicule est dans la zone 6x6 (décision)
+    pub fn is_in_6x6(rect: &Rect) -> bool {
+        let center_x = rect.x + rect.w / 2;
+        let center_y = rect.y + rect.h / 2;
+        center_x >= ZONE_6X6_START && center_x <= ZONE_6X6_END &&
+        center_y >= ZONE_6X6_START && center_y <= ZONE_6X6_END
+    }
+
+    /// Alias pour compatibilité
+    pub fn is_in_intersection(rect: &Rect) -> bool {
+        Self::is_in_4x4(rect)
     }
 
     /// Vérifie si un véhicule est engagé (a franchi la ligne d'engagement)
@@ -177,92 +194,91 @@ impl IntersectionManager {
         trajectory
     }
 
-    /// Calcule le facteur de vitesse (0.0 à 1.0) basé sur les collisions prédites
-    /// Retourne 1.0 = vitesse normale, 0.0 = arrêt complet
+    /// Calcule le facteur de vitesse (0.0 à 1.0) basé sur les zones
     ///
-    /// Règles:
-    /// - TURN_RIGHT: toujours 1.0 (hors du carrefour)
-    /// - Engagé: toujours 1.0 (ne s'arrête plus)
-    /// - TURN_LEFT: attend si déjà un TURN_LEFT de même origine dans le carrefour
-    /// - Sinon: vitesse max si aucune collision détectée
+    /// Zones:
+    /// - Externe: vitesse MAX
+    /// - 6x6: décision (stop si non-prioritaire, sinon continue)
+    /// - 4x4: engagé (prioritaire = MAX, non-prioritaire = adapte)
     pub fn get_speed_factor(&self, vehicle: &Vehicle, vehicles: &HashMap<u32, Vehicle>) -> f32 {
-        // Fast-path: TURN_RIGHT est hors du système
+        // TURN_RIGHT: toujours vitesse MAX, hors système
         if matches!(vehicle.direction, Direction::TURN_RIGHT) {
             return 1.0;
         }
 
-        // Si le véhicule est engagé, il ne s'arrête plus
-        if self.is_engaged(vehicle.id) {
+        let in_6x6 = Self::is_in_6x6(&vehicle.rect);
+        let in_4x4 = Self::is_in_4x4(&vehicle.rect);
+
+        // Zone externe: vitesse MAX
+        if !in_6x6 {
             return 1.0;
         }
 
         // TURN_LEFT: vérifier si la place est disponible
         if matches!(vehicle.direction, Direction::TURN_LEFT) {
-            // Si déjà un TURN_LEFT de même origine dans le carrefour
             if !self.can_turn_left_enter(&vehicle.origin) {
-                // Vérifier que ce n'est pas moi qui suis déjà enregistré
                 if let Some(&registered_id) = self.turn_left_in_intersection.get(&vehicle.origin) {
                     if registered_id != vehicle.id {
-                        return 0.0; // Attendre
+                        return 0.0; // Attendre son tour
                     }
                 }
             }
         }
 
-        let prediction_frames = 15;
-        let my_trajectory = self.predict_trajectory(vehicle, prediction_frames);
-
-        let mut min_collision_frame = prediction_frames as i32;
+        // Chercher les conflits avec les autres véhicules
+        let mut min_collision_frame = 15_i32;
 
         for other_vehicle in vehicles.values() {
             if other_vehicle.id == vehicle.id {
                 continue;
             }
 
-            // Ignorer les TURN_RIGHT (hors système)
+            // Ignorer les TURN_RIGHT
             if matches!(other_vehicle.direction, Direction::TURN_RIGHT) {
                 continue;
             }
 
-            // Ignorer les véhicules de même origine (pas de conflit possible)
+            // Ignorer les véhicules de même origine
             if vehicle.origin == other_vehicle.origin {
                 continue;
             }
 
-            let other_trajectory = self.predict_trajectory(other_vehicle, prediction_frames);
+            // Vérifier si je dois céder à cet autre véhicule
+            if self.must_yield_to(vehicle, other_vehicle) {
+                // Prédire collision
+                let my_trajectory = self.predict_trajectory(vehicle, 10);
+                let other_trajectory = self.predict_trajectory(other_vehicle, 10);
 
-            // Chercher une collision potentielle
-            for (i, my_rect) in my_trajectory.iter().enumerate() {
-                if i < other_trajectory.len() {
-                    if Self::rects_intersect(my_rect, &other_trajectory[i]) {
-                        // Collision détectée! Vérifier qui doit céder
-                        if self.must_yield_to(vehicle, other_vehicle) {
+                for (i, my_rect) in my_trajectory.iter().enumerate() {
+                    if i < other_trajectory.len() {
+                        if Self::rects_intersect(my_rect, &other_trajectory[i]) {
                             min_collision_frame = min_collision_frame.min(i as i32);
+                            break;
                         }
-                        break;
                     }
                 }
             }
         }
 
-        // Si pas de collision où je dois céder, vitesse max
-        if min_collision_frame == prediction_frames as i32 {
+        // Si aucune collision proche (> 8 frames), vitesse MAX
+        if min_collision_frame > 8 {
             return 1.0;
         }
 
-        // Calculer le facteur de vitesse basé sur la distance temporelle jusqu'à la collision
-        if min_collision_frame <= 3 {
-            // Collision imminente : arrêt
+        // Zone 6x6 (pas encore engagé dans 4x4): stop si non-prioritaire
+        if in_6x6 && !in_4x4 {
+            return 0.0;
+        }
+
+        // Zone 4x4 (engagé): adapter la vitesse selon la collision
+        if min_collision_frame <= 2 {
             0.0
-        } else if min_collision_frame <= 6 {
-            // Collision proche : ralentir fortement
+        } else if min_collision_frame <= 5 {
             0.3
-        } else if min_collision_frame <= 10 {
-            // Collision prochaine : ralentir modérément
+        } else if min_collision_frame <= 8 {
             0.6
         } else {
-            // Collision lointaine : légère anticipation
-            0.85
+            1.0
         }
     }
 
